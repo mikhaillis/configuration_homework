@@ -6,10 +6,12 @@
 выражения, вложенность.
 """
 
-import math
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from lark.exceptions import UnexpectedInput
 
 from src import parse
 from src.toml_gen import to_toml
@@ -123,8 +125,14 @@ class TestConstants:
 
     def test_unknown_constant(self):
         """Неизвестная константа вызывает ошибку."""
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="Неизвестная константа"):
             parse("@{UNKNOWN}")
+
+    def test_array_constant(self):
+        """Константа может хранить массив."""
+        text = "var ITEMS (0b1, 0b10); @{ITEMS}"
+        result = parse(text)
+        assert result == [[1, 2]]
 
     def test_constant_with_underscore(self):
         """Имя константы с подчёркиванием."""
@@ -178,15 +186,31 @@ class TestExpressions:
         result = parse(text)
         assert result == [10]
 
+    def test_binary_in_expression(self):
+        """Двоичное число внутри выражения."""
+        result = parse("@{0b1010 + 0b1}")
+        assert result == [11]
+
+    def test_nested_sqrt(self):
+        """Вложенный вызов sqrt."""
+        result = parse("@{sqrt(sqrt(0b10000))}")
+        assert result == [2.0]
+
     def test_division_by_zero(self):
         """Деление на ноль вызывает ошибку."""
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="Деление на ноль"):
             parse("@{1 / 0}")
 
     def test_sqrt_negative(self):
         """Корень из отрицательного — ошибка."""
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="отрицательного"):
             parse("@{sqrt(-1)}")
+
+    def test_array_in_arithmetic(self):
+        """Арифметика над массивом — ошибка."""
+        text = "var ITEMS (0b1,); @{ITEMS + 1}"
+        with pytest.raises(ValueError, match="Ожидалось число"):
+            parse(text)
 
 
 class TestSyntaxErrors:
@@ -194,22 +218,32 @@ class TestSyntaxErrors:
 
     def test_unclosed_array(self):
         """Незакрытый массив."""
-        with pytest.raises(Exception):
+        with pytest.raises(UnexpectedInput):
             parse("(0b1, 0b10")
 
     def test_invalid_number(self):
         """Некорректное число."""
-        with pytest.raises(Exception):
+        with pytest.raises(UnexpectedInput):
             parse("0b2")
+
+    def test_decimal_at_top_level(self):
+        """На верхнем уровне число только двоичное."""
+        with pytest.raises(UnexpectedInput):
+            parse("42")
+
+    def test_invalid_binary_in_expression(self):
+        """Цифра 2 в двоичном литерале недопустима."""
+        with pytest.raises(UnexpectedInput):
+            parse("@{0b2}")
 
     def test_missing_semicolon(self):
         """Пропущена точка с запятой."""
-        with pytest.raises(Exception):
+        with pytest.raises(UnexpectedInput):
             parse("var X 0b1 0b10")
 
     def test_unclosed_block_comment(self):
         """Незакрытый блочный комментарий."""
-        with pytest.raises(Exception):
+        with pytest.raises(UnexpectedInput):
             parse("{{!-- незакрытый комментарий")
 
 
@@ -294,3 +328,28 @@ class TestEndToEnd:
         values = parse(text)
         toml = to_toml(values)
         assert "value_0 = 9" in toml
+
+
+class TestCliErrors:
+    """Сообщения об ошибках в командной строке."""
+
+    def test_unknown_constant_message(self, tmp_path):
+        """Неизвестная константа печатается без traceback."""
+        source = tmp_path / "bad.txt"
+        output = tmp_path / "out.toml"
+        source.write_text("@{NO_SUCH}\n", encoding="utf-8")
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(
+            [
+                sys.executable, "-m", "src.cli",
+                "-i", str(source),
+                "-o", str(output),
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert result.returncode == 1
+        assert "Неизвестная константа" in result.stderr
+        assert "Traceback" not in result.stderr

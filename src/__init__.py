@@ -37,6 +37,7 @@ GRAMMAR = r"""
 
     ?factor: "sqrt" "(" expr ")"  -> sqrt_func
            | "(" expr ")"
+           | number
            | signed_number
            | NAME                 -> var_ref
 
@@ -54,6 +55,17 @@ GRAMMAR = r"""
     %ignore LINE_COMMENT
     %ignore BLOCK_COMMENT
 """
+
+_ZERO = 0
+
+
+def _as_number(value):
+    """Проверяет, что операнд выражения является числом."""
+    if isinstance(value, bool) or not isinstance(
+        value, (int, float)
+    ):
+        raise ValueError("Ожидалось число")
+    return value
 
 
 class ConfigTransformer(Transformer):
@@ -92,29 +104,32 @@ class ConfigTransformer(Transformer):
 
     def add(self, items):
         """Сложение."""
-        return items[0] + items[1]
+        return _as_number(items[0]) + _as_number(items[1])
 
     def sub(self, items):
         """Вычитание."""
-        return items[0] - items[1]
+        return _as_number(items[0]) - _as_number(items[1])
 
     def mul(self, items):
         """Умножение."""
-        return items[0] * items[1]
+        return _as_number(items[0]) * _as_number(items[1])
 
     def div(self, items):
         """Деление."""
-        if items[1] == 0:
+        left = _as_number(items[0])
+        right = _as_number(items[1])
+        if right == _ZERO:
             raise ValueError("Деление на ноль")
-        return items[0] / items[1]
+        return left / right
 
     def sqrt_func(self, items):
         """Функция sqrt()."""
-        if items[0] < 0:
+        value = _as_number(items[0])
+        if value < _ZERO:
             raise ValueError(
                 "Корень из отрицательного числа"
             )
-        return math.sqrt(items[0])
+        return math.sqrt(value)
 
     def var_ref(self, items):
         """Ссылка на константу."""
@@ -146,8 +161,12 @@ def parse(text):
     Raises:
         lark.exceptions.UnexpectedInput: При синтаксической
             ошибке.
+        ValueError: При ошибке вычисления константы.
     """
     parser = Lark(GRAMMAR, parser="earley")
     transformer = ConfigTransformer()
-    tree = parser.parse(text)
-    return transformer.transform(tree)
+    try:
+        tree = parser.parse(text)
+        return transformer.transform(tree)
+    except exceptions.VisitError as error:
+        raise error.orig_exc from error
